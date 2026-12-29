@@ -49,6 +49,10 @@ function textSimilarity(first: string, second: string) {
   return 1 - editDistance(a, b) / Math.max(a.length, b.length);
 }
 
+export function matchesTextAnswer(guess: string, expected: string) {
+  return textSimilarity(guess, expected) >= FUZZY_MATCH_THRESHOLD;
+}
+
 export function scoreAnswer(
   answer: { title: string; artist: string; year: number | null },
   song: { title: string; artist: string; releaseYear: number },

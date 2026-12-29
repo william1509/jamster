@@ -8,7 +8,7 @@ export function GameLayout({ game, host, confirmStop, setConfirmStop, onStop, ch
     <header className="topbar">
       <div className="brand"><span>JAMSTER</span></div>
       <div className="room-pill"><span>ROOM</span> {game.code}</div>
-      <div className="top-round">{game.status === "LOBBY" ? "THE LINEUP" : `ROUND ${game.round} / ${game.maxRounds}`}</div>
+      {game.status === "LOBBY" && <div className="top-round">THE LINEUP</div>}
       {host && game.status !== "GAME_OVER" && (confirmStop ? <div className="stop-confirm"><button onClick={() => setConfirmStop(false)}>CANCEL</button><button onClick={() => { setConfirmStop(false); onStop(); }}>END GAME</button></div> : <button className="stop-game" onClick={() => setConfirmStop(true)}>STOP GAME</button>)}
     </header>
     {children}

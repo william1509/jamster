@@ -1,9 +1,10 @@
 import React from "react";
 import { getBonusChallengeName } from "../bonusChallenges";
 import type { AnswerInput, Game, Player } from "../types";
+import { BonusChallengeBanner } from "./BonusChallengeBanner";
 
-export function GameRoundPage({ game, host, error, playing, tick, streamUrl, audioRef, musicVolume, onVolumeChange, onAudioPlay, onAudioPause, onAudioEnded, onAudioError, onToggleMusic, onSubmit, answers, setAnswers, hasSubmitted, answered, participants, lockedPlayers }: {
-  game: Game; host: boolean; error: string; playing: boolean; tick: number; streamUrl: string; audioRef: React.RefObject<HTMLAudioElement>; musicVolume: number; onVolumeChange: (volume: number) => void; onAudioPlay: () => void; onAudioPause: () => void; onAudioEnded: () => void; onAudioError: () => void; onToggleMusic: () => void;
+export function GameRoundPage({ game, host, error, playing, playbackNeedsTap, tick, streamUrl, audioRef, musicVolume, onVolumeChange, onAudioPlay, onAudioPause, onAudioEnded, onAudioError, onToggleMusic, onSubmit, answers, setAnswers, hasSubmitted, answered, participants, lockedPlayers }: {
+  game: Game; host: boolean; error: string; playing: boolean; playbackNeedsTap: boolean; tick: number; streamUrl: string; audioRef: React.RefObject<HTMLAudioElement>; musicVolume: number; onVolumeChange: (volume: number) => void; onAudioPlay: () => void; onAudioPause: () => void; onAudioEnded: () => void; onAudioError: () => void; onToggleMusic: () => void;
   onSubmit: (event: React.FormEvent) => void; answers: AnswerInput; setAnswers: (value: AnswerInput) => void; hasSubmitted: boolean; answered: number; participants: Player[]; lockedPlayers: Player[];
 }) {
   const everyoneAnswered = participants.length > 0 && participants.every((player) => lockedPlayers.some((answeredPlayer) => answeredPlayer.id === player.id));
@@ -11,14 +12,18 @@ export function GameRoundPage({ game, host, error, playing, tick, streamUrl, aud
   const isBonusChallenge = Boolean(bonusChallenge);
   const bonusChallengeName = getBonusChallengeName(bonusChallenge);
   return <section className="round-view">
-    <div className="round-banner"><span>ROUND {game.round}</span>{bonusChallenge && (host || hasSubmitted) && <span className="bonus-round-tag">{bonusChallengeName}</span>}</div>
-    {game.status === "ANSWERING" && <div className="answer-window-banner"><span>ANSWERS CLOSE IN</span><strong>00:{String(tick).padStart(2, "0")}</strong></div>}
+    {error && <div className="error error-banner" role="alert">{error}</div>}
+    <div className="round-banner"><span className="round-banner-count">ROUND {game.round}</span></div>
+    <BonusChallengeBanner challenge={bonusChallenge} />
+    {game.status === "ANSWERING" && <div className={`answer-window-banner${tick <= 10 ? " urgent" : ""}`}><span>ANSWERS CLOSE IN</span><strong>00:{String(tick).padStart(2, "0")}</strong></div>}
     {host && game.status === "PLAYING" && <><div className="host-stage">
       {!streamUrl && <p>{playing ? "Let the pretend tune play. Let the guesses roll in." : "Press play to start the music."}</p>}
       <div className={`round-timer ${tick <= 10 ? "urgent" : ""}`}><strong>{String(Math.floor(tick / 60)).padStart(2, "0")}:{String(tick % 60).padStart(2, "0")}</strong></div>
       {streamUrl && <audio className="audio-element" ref={audioRef} src={streamUrl} preload="none" onPlay={onAudioPlay} onPause={onAudioPause} onEnded={onAudioEnded} onError={onAudioError} />}
-      <button className="primary play-control" disabled={tick <= 0} onClick={onToggleMusic}>{tick <= 0 ? "PLAY TIME IS UP" : playing ? "■ STOP MUSIC" : streamUrl ? "▶ PLAY THE SONG" : "▶ PLAY MOCK SONG"}</button>
+      <button className={`primary play-control${playing ? " is-playing" : ""}`} type="button" aria-pressed={playing} aria-label={playing ? "Pause music" : "Play or resume music"} disabled={tick <= 0} onClick={onToggleMusic}>{tick <= 0 ? "PLAY TIME IS UP" : playing ? <>&#9208; PAUSE MUSIC</> : playbackNeedsTap ? "TAP TO PLAY THE SONG" : streamUrl ? <>PLAY / RESUME MUSIC <span aria-hidden="true">&#9654;</span></> : <>PLAY MOCK SONG <span aria-hidden="true">&#9654;</span></>}</button>
+      {playing && <div className="playing-wave" role="status" aria-label="Music is playing">{[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14].map((bar) => <i key={bar} style={{ animationDelay: `${(bar % 5) * -0.13}s`, height: `${10 + ((bar * 17) % 17)}px` }} />)}</div>}
       {streamUrl && <label className="music-volume-control"><span>MUSIC VOLUME</span><output>{Math.round(musicVolume * 100)}%</output><input type="range" min="0" max="1" step="0.01" value={musicVolume} aria-label="Music volume" onChange={(event) => onVolumeChange(Number(event.target.value))} /></label>}
+      {playbackNeedsTap && <div className="playback-tap-hint" role="status">Tap Play to allow audio on this device.</div>}
       <div className="answer-count">{answered} OF {participants.length} PLAYERS ANSWERED</div><LockedPlayers players={lockedPlayers} />
     </div></>}
     <div key={hasSubmitted ? "submitted" : "answer"} className="answer-state-transition">
@@ -28,7 +33,6 @@ export function GameRoundPage({ game, host, error, playing, tick, streamUrl, aud
           ? <SubmittedState host={host} everyoneAnswered={everyoneAnswered} answered={answered} participants={participants} lockedPlayers={lockedPlayers} />
           : <AnswerForm hostGuess={host} isPlaying={playing} isBonusChallenge={isBonusChallenge} bonusChallengeName={bonusChallengeName} tick={tick} onSubmit={onSubmit} answers={answers} setAnswers={setAnswers} />}
     </div>
-    {error && <div className="error">{error}</div>}
   </section>;
 }
 

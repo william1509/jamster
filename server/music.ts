@@ -48,6 +48,7 @@ export class JellyfinMusicProvider implements MusicProvider {
   private catalog = new Map<string, Song>();
   private username: string;
   private password: string;
+  private reauthentication?: Promise<void>;
   constructor(serverUrl: string, username: string, password: string) {
     const parsed = new URL(serverUrl);
     if (!["http:", "https:"].includes(parsed.protocol) || parsed.username || parsed.password)
@@ -63,10 +64,25 @@ export class JellyfinMusicProvider implements MusicProvider {
       Authorization: authenticated && this.token ? `${identity}, Token="${this.token}"` : identity,
     };
   }
+  async refreshAuthentication() {
+    if (!this.reauthentication) {
+      this.reauthentication = this.connect().finally(() => { this.reauthentication = undefined; });
+    }
+    await this.reauthentication;
+  }
+  private async authenticatedFetch(url: string) {
+    if (!this.token) await this.refreshAuthentication();
+    const request = () => fetch(url, { headers: this.headers() });
+    let response = await request();
+    if (response.status === 401) {
+      await response.body?.cancel();
+      await this.refreshAuthentication();
+      response = await request();
+    }
+    return response;
+  }
   async connect() {
     const credentials = { Username: this.username, Pw: this.password };
-    this.username = "";
-    this.password = "";
     const response = await fetch(`${this.baseUrl}/Users/AuthenticateByName`, {
       method: "POST", headers: this.headers(false), body: JSON.stringify(credentials),
     });
@@ -95,7 +111,7 @@ export class JellyfinMusicProvider implements MusicProvider {
       SearchTerm: query, IncludeItemTypes: "Audio", Recursive: "true",
       Fields: "ProductionYear,DateCreated,Album,Artists,RunTimeTicks", Limit: "30", UserId: this.userId,
     });
-    const response = await fetch(`${this.baseUrl}/Items?${params}`, { headers: this.headers() });
+    const response = await this.authenticatedFetch(`${this.baseUrl}/Items?${params}`);
     if (!response.ok) throw new Error(`Jellyfin search failed (${response.status}).`);
     const data = await response.json() as { Items?: JellyfinItem[] };
     return (data.Items || []).map((item) => this.toSong(item));
@@ -103,7 +119,7 @@ export class JellyfinMusicProvider implements MusicProvider {
   async listPlaylists() {
     if (!this.token) throw new Error("Connect Jellyfin first.");
     const params = new URLSearchParams({ IncludeItemTypes: "Playlist", Recursive: "true", Fields: "ChildCount", Limit: "200", UserId: this.userId });
-    const response = await fetch(`${this.baseUrl}/Users/${encodeURIComponent(this.userId)}/Items?${params}`, { headers: this.headers() });
+    const response = await this.authenticatedFetch(`${this.baseUrl}/Users/${encodeURIComponent(this.userId)}/Items?${params}`);
     if (!response.ok) throw new Error(`Jellyfin playlist list failed (${response.status}).`);
     const data = await response.json() as { Items?: JellyfinPlaylistItem[] };
     return (data.Items || []).map(({ Id, Name, ChildCount }) => ({ id: Id, name: Name, trackCount: ChildCount || 0 }));
@@ -117,7 +133,7 @@ export class JellyfinMusicProvider implements MusicProvider {
         IncludeItemTypes: "Audio", Recursive: "true", Fields: "ProductionYear,DateCreated,Album,Artists,RunTimeTicks",
         StartIndex: String(startIndex), Limit: String(pageSize), UserId: this.userId,
       });
-      const response = await fetch(`${this.baseUrl}/Users/${encodeURIComponent(this.userId)}/Items?${params}`, { headers: this.headers() });
+      const response = await this.authenticatedFetch(`${this.baseUrl}/Users/${encodeURIComponent(this.userId)}/Items?${params}`);
       if (!response.ok) throw new Error(`Jellyfin library scan failed (${response.status}).`);
       const data = await response.json() as { Items?: JellyfinItem[]; TotalRecordCount?: number };
       const items = data.Items || [];
@@ -133,7 +149,7 @@ export class JellyfinMusicProvider implements MusicProvider {
       const params = new URLSearchParams({
         UserId: this.userId, Fields: "ProductionYear,DateCreated,Album,Artists,RunTimeTicks", StartIndex: String(startIndex), Limit: "200",
       });
-      const response = await fetch(`${this.baseUrl}/Playlists/${encodeURIComponent(playlistId)}/Items?${params}`, { headers: this.headers() });
+      const response = await this.authenticatedFetch(`${this.baseUrl}/Playlists/${encodeURIComponent(playlistId)}/Items?${params}`);
       if (!response.ok) throw new Error(`Jellyfin playlist tracks failed (${response.status}).`);
       const data = await response.json() as { Items?: JellyfinItem[]; TotalRecordCount?: number };
       const items = data.Items || [];
@@ -176,7 +192,7 @@ export class JellyfinMusicProvider implements MusicProvider {
   getStreamHeaders() {
     return { Authorization: this.headers().Authorization };
   }
-  dispose() { this.token = ""; this.userId = ""; this.catalog.clear(); }
+  dispose() { this.token = ""; this.userId = ""; this.username = ""; this.password = ""; this.catalog.clear(); }
 }
 
 export const SONGS: Song[] = [

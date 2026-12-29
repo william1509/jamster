@@ -39,8 +39,8 @@ export type Game = {
   musicSource: "MOCK" | "JELLYFIN";
   jellyfinAvailable: boolean;
   song?: { title: string; artist: string; releaseYear: number; spotifyUrl?: string };
-  results?: { playerId: string; title: string; artist: string; year: number | null; points: number }[];
+  results?: { playerId: string; title: string; artist: string; year: number | null; points: number; titleCorrect: boolean; artistCorrect: boolean; yearCorrect: boolean }[];
 };
 
 export type AnswerInput = { title: string; artist: string; year: string };
-export type GameResult = { playerId: string; title: string; artist: string; year: number | null; points: number };
+export type GameResult = { playerId: string; title: string; artist: string; year: number | null; points: number; titleCorrect: boolean; artistCorrect: boolean; yearCorrect: boolean };

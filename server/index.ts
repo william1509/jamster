@@ -10,7 +10,7 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypt
 import { PrismaClient } from "@prisma/client";
 import { z } from "zod";
 import { JellyfinMusicProvider, MockMusicProvider, type MusicProvider, type Song } from "./music";
-import { scoreAnswer } from "./scoring";
+import { matchesTextAnswer, scoreAnswer } from "./scoring";
 
 type Player = { id: string; sessionToken: string; name: string; score: number; connected: boolean; isPlayer: boolean; socketId?: string };
 type Answer = { playerId: string; title: string; artist: string; year: number | null; points: number };
@@ -144,7 +144,23 @@ const jellyfinProvider = configuredJellyfin
   : undefined;
 let jellyfinReady = false;
 const hasJellyfinAudio = (song: Song) => Boolean(song.jellyfinTrackId || (song.provider === "jellyfin" && song.providerTrackId));
-const streamTickets = new Map<string, { url: string; headers?: Record<string, string>; expiresAt: number }>();
+type StreamTicket = { url: string; headers?: Record<string, string>; provider?: JellyfinMusicProvider; expiresAt: number };
+const streamTickets = new Map<string, StreamTicket>();
+const fetchJellyfinStream = async (stream: StreamTicket, options: RequestInit) => {
+  const requestHeaders = () => ({
+    ...stream.headers,
+    ...(options.headers as Record<string, string> | undefined),
+    ...stream.provider?.getStreamHeaders?.(),
+  });
+  const request = () => fetch(stream.url, { ...options, headers: requestHeaders() });
+  let response = await request();
+  if (response.status === 401 && stream.provider) {
+    await response.body?.cancel();
+    await stream.provider.connect();
+    response = await request();
+  }
+  return response;
+};
 if (jellyfinProvider) {
   void jellyfinProvider.connect().then(() => { jellyfinReady = true; console.log("Jellyfin connected"); })
     .catch((error: unknown) => console.error("Jellyfin connection failed:", (error as Error).message));
@@ -205,7 +221,7 @@ app.head("/api/music/stream/:ticket", async (req, res) => {
   const abortTimer = setTimeout(() => controller.abort(), Math.max(0, stream.expiresAt - Date.now()));
   res.on("close", () => controller.abort());
   try {
-    const upstream = await fetch(stream.url, { method: "HEAD", headers: stream.headers, signal: controller.signal });
+    const upstream = await fetchJellyfinStream(stream, { method: "HEAD", signal: controller.signal });
     res.setHeader("X-Stream-Check", "jellyfin");
     res.status(upstream.status);
     for (const name of ["content-type", "content-length", "content-range", "accept-ranges"] as const) {
@@ -229,13 +245,24 @@ app.get("/api/music/stream/:ticket", async (req, res) => {
   res.on("close", () => controller.abort());
   try {
     const headers: Record<string, string> = {};
-    Object.assign(headers, stream.headers);
     if (req.header("range")) headers.Range = req.header("range")!;
-    const upstream = await fetch(stream.url, { headers, signal: controller.signal });
+    const upstream = await fetchJellyfinStream(stream, { headers, signal: controller.signal });
     const contentType = upstream.headers.get("content-type") || "";
     if (!upstream.ok || /^(application\/json|text\/html)/i.test(contentType)) {
-      await upstream.body?.cancel();
-      console.warn(`[music] Jellyfin stream returned HTTP ${upstream.status} (${contentType || "no content type"}).`);
+      const authDetails: string[] = [];
+      if (upstream.status === 401) {
+        const applicationError = upstream.headers.get("x-application-error-code");
+        const authChallenge = upstream.headers.get("www-authenticate");
+        if (applicationError) authDetails.push(`application error ${applicationError}`);
+        if (authChallenge) authDetails.push(`auth challenge ${authChallenge}`);
+        if (/json/i.test(contentType)) {
+          const body = await upstream.json().catch(() => undefined) as { Message?: string; Error?: string } | undefined;
+          const message = (body?.Message || body?.Error || "").replace(/\s+/g, " ").slice(0, 200);
+          if (message) authDetails.push(`message: ${message}`);
+        }
+      }
+      if (!(upstream.status === 401 && /json/i.test(contentType))) await upstream.body?.cancel();
+      console.warn(`[music] Jellyfin stream returned HTTP ${upstream.status} (${contentType || "no content type"})${authDetails.length ? `; ${authDetails.join("; ")}` : ""}.`);
       return res.status(upstream.ok ? 502 : upstream.status).json({ error: "Jellyfin did not return playable audio." });
     }
     res.status(upstream.status);
@@ -331,7 +358,16 @@ const safeGame = (g: Game, reveal = false) => ({
   musicSource: g.provider instanceof JellyfinMusicProvider ? "JELLYFIN" : "MOCK",
   jellyfinAvailable: jellyfinReady,
   results: reveal
-    ? [...g.answers.values()].map((a) => ({ playerId: a.playerId, title: a.title, artist: a.artist, year: a.year, points: a.points }))
+    ? [...g.answers.values()].map((a) => ({
+      playerId: a.playerId,
+      title: a.title,
+      artist: a.artist,
+      year: a.year,
+      points: a.points,
+      titleCorrect: matchesTextAnswer(a.title, g.currentSong?.title || ""),
+      artistCorrect: matchesTextAnswer(a.artist, g.currentSong?.artist || ""),
+      yearCorrect: a.year !== null && a.year === g.currentSong?.releaseYear,
+    }))
     : undefined,
 });
 const codeSchema = z
@@ -629,7 +665,12 @@ io.on("connection", (socket) => {
     if (jellyfinUrl) {
       for (const [ticket, value] of streamTickets) if (value.expiresAt < Date.now()) streamTickets.delete(ticket);
       const ticket = randomBytes(32).toString("hex");
-      streamTickets.set(ticket, { url: jellyfinUrl, headers: g.provider.getStreamHeaders?.(), expiresAt: g.roundEndsAt });
+      streamTickets.set(ticket, {
+        url: jellyfinUrl,
+        headers: g.provider.getStreamHeaders?.(),
+        provider: g.provider instanceof JellyfinMusicProvider ? g.provider : undefined,
+        expiresAt: g.roundEndsAt,
+      });
       g.streamTicket = ticket;
       g.streamUrl = `/api/music/stream/${ticket}`;
     } else { g.streamTicket = undefined; g.streamUrl = undefined; }
@@ -650,7 +691,7 @@ io.on("connection", (socket) => {
     g.roundEndsAt = undefined;
     g.roundRemainingMs = undefined;
     g.answerEndsAt = undefined;
-    const revealDurationMs = g.revealDurationSeconds * 1000;
+    const revealDurationMs = (g.revealDurationSeconds + 5) * 1000;
     g.revealEndsAt = Date.now() + revealDurationMs;
     g.musicPlaying = false;
     io.to(g.code).emit("game-state", safeGame(g, true));

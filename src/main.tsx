@@ -11,7 +11,7 @@ import { GameLobbyPage } from "./pages/GameLobbyPage";
 import { GameOverPage } from "./pages/GameOverPage";
 import { GameRevealPage } from "./pages/GameRevealPage";
 import { GameRoundPage } from "./pages/GameRoundPage";
-import { PlaylistManager } from "./pages/PlaylistManager";
+import { PlaylistManager, type PlaylistCreationSource } from "./pages/PlaylistManager";
 import type { Game, Player, SavedPlaylist } from "./types";
 import "./style.css";
 import "./jellyfin.css";
@@ -42,6 +42,7 @@ function App() {
     [err, setErr] = useState(""),
     [submitted, setSubmitted] = useState(false),
     [playing, setPlaying] = useState(false),
+    [playbackNeedsTap, setPlaybackNeedsTap] = useState(false),
     [tick, setTick] = useState(60),
     [musicVolume, setMusicVolume] = useState(1),
     [roundEndsAt, setRoundEndsAt] = useState(0),
@@ -75,7 +76,6 @@ function App() {
     source: MediaElementAudioSourceNode;
     highPass: BiquadFilterNode;
     lowPass: BiquadFilterNode;
-    distortion: WaveShaperNode;
     stutterGain: GainNode;
     gain: GainNode;
   }>());
@@ -110,25 +110,15 @@ function App() {
         const source = context.createMediaElementSource(player);
         const highPass = context.createBiquadFilter();
         highPass.type = "highpass";
-        highPass.frequency.value = 650;
+        highPass.frequency.value = 300;
         const lowPass = context.createBiquadFilter();
         lowPass.type = "lowpass";
-        lowPass.frequency.value = 1800;
-        const distortion = context.createWaveShaper();
-        const curve = new Float32Array(1024);
-        const distortionAmount = 3;
-        const distortionScale = Math.tanh(distortionAmount);
-        for (let index = 0; index < curve.length; index += 1) {
-          const sample = (index * 2) / (curve.length - 1) - 1;
-          curve[index] = Math.tanh(sample * distortionAmount) / distortionScale;
-        }
-        distortion.curve = curve;
-        distortion.oversample = "4x";
+        lowPass.frequency.value = 3400;
         const stutterGain = context.createGain();
         stutterGain.gain.value = 1;
         const gain = context.createGain();
         gain.gain.value = player.volume;
-        graph = { context, source, highPass, lowPass, distortion, stutterGain, gain };
+        graph = { context, source, highPass, lowPass, stutterGain, gain };
         audioFilterGraphRef.current.set(player, graph);
       } catch {
         setErr("This browser could not apply the audio effect to the song.");
@@ -140,14 +130,12 @@ function App() {
       graph.source.disconnect();
       graph.highPass.disconnect();
       graph.lowPass.disconnect();
-      graph.distortion.disconnect();
       graph.stutterGain.disconnect();
       graph.gain.disconnect();
       if (telephoneFilter) {
         graph.source.connect(graph.highPass);
         graph.highPass.connect(graph.lowPass);
-        graph.lowPass.connect(graph.distortion);
-        graph.distortion.connect(graph.stutterGain);
+        graph.lowPass.connect(graph.stutterGain);
       } else graph.source.connect(graph.stutterGain);
       graph.stutterGain.connect(graph.gain);
       graph.gain.connect(graph.context.destination);
@@ -160,7 +148,6 @@ function App() {
       graph?.source.disconnect();
       graph?.highPass.disconnect();
       graph?.lowPass.disconnect();
-      graph?.distortion.disconnect();
       graph?.stutterGain.disconnect();
       graph?.gain.disconnect();
     };
@@ -198,9 +185,11 @@ function App() {
       param.linearRampToValueAtTime(1, now + 0.06);
     };
   }, [game?.round, game?.bonusChallenge, playing, streamUrl]);
+  const isPlaybackBlocked = (error?: unknown) =>
+    Boolean(error && typeof error === "object" && "name" in error && error.name === "NotAllowedError");
   const getAudioPlaybackError = (error?: unknown) => {
     const player = audioRef.current;
-    const errorName = error instanceof DOMException ? error.name : "";
+    const errorName = error && typeof error === "object" && "name" in error ? String(error.name) : "";
     if (errorName === "NotAllowedError")
       return "Your browser blocked playback. Tap Play to start the song.";
     if (errorName === "NotSupportedError" || player?.error?.code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED)
@@ -234,7 +223,9 @@ function App() {
       if (!response.ok) {
         setErr(checkSource === "jellyfin" && response.status === 404
           ? "Jellyfin could not find this track (HTTP 404). Check that its saved Jellyfin match belongs to the configured server, then inspect Jellyfin's log for the /Audio/.../universal request."
-          : `Jellyfin rejected the stream check (HTTP ${response.status}). Check the Jellyfin server logs.`);
+          : checkSource === "jellyfin" && response.status === 401
+            ? "Jellyfin rejected the stream authorization (HTTP 401). Check the configured account's playback access for this track and the Jellyfin server log for the rejection reason."
+            : `Jellyfin rejected the stream check (HTTP ${response.status}). Check the Jellyfin server logs.`);
       } else if (contentType && !contentType.toLowerCase().startsWith("audio/")) {
         setErr(`Jellyfin returned ${contentType} instead of audio data (HTTP ${response.status}). Check the Jellyfin server logs and FFmpeg setup.`);
       } else {
@@ -249,7 +240,7 @@ function App() {
   const lastAnswerBeepRef = useRef<{ round: number; second: number } | null>(null);
   const hostRef = useRef(false);
   const previousRoundStateRef = useRef<{ status: string; round: number } | null>(null);
-  const playGameSound = (cue: "lock-in" | "round-start" | "round-end" | "countdown") => {
+  const playGameSound = (cue: "lock-in" | "round-start" | "round-end" | "countdown" | "score") => {
     try {
       const context = soundContextRef.current ?? new AudioContext();
       soundContextRef.current = context;
@@ -258,6 +249,8 @@ function App() {
           ? [[880, 0, 0.11], [1175, 0.09, 0.16]]
           : cue === "round-start"
             ? [[523, 0, 0.16], [659, 0.13, 0.16], [784, 0.26, 0.25]]
+          : cue === "score"
+            ? [[740, 0, 0.09], [1110, 0.075, 0.13]]
             : cue === "countdown"
               ? [[tick === 1 ? 988 : 659, 0, 0.1]]
               : [[659, 0, 0.2], [523, 0.17, 0.2], [392, 0.34, 0.32]];
@@ -374,6 +367,7 @@ function App() {
       }
     });
     socket.on("host-track", (track: { streamUrl?: string; simulated?: boolean; roundEndsAt?: number }) => {
+      setPlaybackNeedsTap(false);
       setStreamUrl(track.streamUrl || "");
       setPlaying(Boolean(track.simulated));
       if (track.simulated) void emit("set-music-playing", { playing: true });
@@ -424,7 +418,10 @@ function App() {
       .catch((error: unknown) => {
         if (active) {
           setPlaying(false);
-          void inspectAudioPlaybackError(error);
+          if (isPlaybackBlocked(error)) {
+            setPlaybackNeedsTap(true);
+            setErr("");
+          } else void inspectAudioPlaybackError(error);
         }
       });
     return () => {
@@ -515,15 +512,16 @@ function App() {
     await refreshSavedPlaylists(selectId);
     return true;
   };
-  const createManagedPlaylist = async (e: React.FormEvent) => {
+  const createManagedPlaylist = async (e: React.FormEvent, source: PlaylistCreationSource) => {
     e.preventDefault();
     const r = await emit("create-playlist", { name: playlistName });
-    if (r?.error) { setErr(r.error); return; }
+    if (r?.error) { setErr(r.error); return false; }
     setPlaylistName("");
     await refreshSavedPlaylists(r.playlist?.id);
     setPlaylistImportTarget(r.playlist?.id || "");
-    setPlaylistImportStep("choose");
+    setPlaylistImportStep(source === "empty" ? "" : source);
     setErr("");
+    return true;
   };
   const join = async () => {
     setErr("");
@@ -769,12 +767,21 @@ function App() {
     if (streamUrl) {
       const player = audioRef.current;
       if (!player) return;
-      if (player.paused)
+      if (player.paused) {
+        setErr("");
+        setPlaybackNeedsTap(false);
+        const context = soundContextRef.current;
+        if (context?.state === "suspended") void context.resume().catch(() => undefined);
         void player
           .play()
           .then(() => emit("set-music-playing", { playing: true }))
-          .catch((error: unknown) => { void inspectAudioPlaybackError(error); });
-      else {
+          .catch((error: unknown) => {
+            if (isPlaybackBlocked(error)) {
+              setPlaybackNeedsTap(true);
+              setErr("");
+            } else void inspectAudioPlaybackError(error);
+          });
+      } else {
         player.pause();
         void emit("set-music-playing", { playing: false });
       }
@@ -876,14 +883,14 @@ function App() {
     {host && !adminAuthenticated && <AdminReauthPanel password={adminPassword} setPassword={setAdminPassword} busy={adminBusy} error={err} onLogin={() => void authenticateAdmin()} />}
     <div key={`${game.status}-${game.round}`} className="game-page-transition">
       {game.status === "LOBBY" && <GameLobbyPage game={game} host={host} error={err} joinLink={link} onSelectPlaylist={selectPlaylist} onSetRoundCount={setRoundCount} onSetRoundDuration={setRoundDuration} onSetRevealDuration={setRevealDuration} onSetBonusRounds={setBonusRounds} onSetHostParticipation={setHostParticipation} onStartRound={() => void act("start-round")} />}
-      {(game.status === "PLAYING" || game.status === "ANSWERING") && <GameRoundPage game={game} host={host} error={err} playing={playing} tick={tick} streamUrl={streamUrl} audioRef={audioRef} musicVolume={musicVolume} onVolumeChange={setMusicVolume}
-        onAudioPlay={() => { setPlaying(true); void emit("set-music-playing", { playing: true }); }}
+      {(game.status === "PLAYING" || game.status === "ANSWERING") && <GameRoundPage game={game} host={host} error={err} playing={playing} playbackNeedsTap={playbackNeedsTap} tick={tick} streamUrl={streamUrl} audioRef={audioRef} musicVolume={musicVolume} onVolumeChange={setMusicVolume}
+        onAudioPlay={() => { setPlaybackNeedsTap(false); setPlaying(true); void emit("set-music-playing", { playing: true }); }}
         onAudioPause={() => { setPlaying(false); void emit("set-music-playing", { playing: false }); }}
         onAudioEnded={() => { setPlaying(false); void emit("end-song"); }}
         onAudioError={() => { void inspectAudioPlaybackError(); }}
         onToggleMusic={toggleMusic} onSubmit={submit} answers={answers} setAnswers={setAnswers}
         hasSubmitted={hasSubmitted} answered={answered} participants={participants} lockedPlayers={lockedPlayers} />}
-      {game.status === "REVEAL" && <GameRevealPage game={game} sorted={sorted} tick={tick} />}
+      {game.status === "REVEAL" && <GameRevealPage game={game} sorted={sorted} tick={tick} onScoreReveal={() => playGameSound("score")} />}
       {game.status === "GAME_OVER" && <GameOverPage sorted={sorted} host={host} error={err} onNewGame={() => void create()} onJoinAnotherGame={joinAnotherGame} />}
     </div>
   </GameLayout>;
